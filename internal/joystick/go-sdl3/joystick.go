@@ -4,14 +4,20 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"raspberry-pi-car/internal/joystick"
+	"raspberry-pi-car/internal/sdl3"
+	"reflect"
 	"sync"
 	"time"
 
 	"github.com/Zyko0/go-sdl3/sdl"
 )
 
-const axisMax = 32768
+const (
+	axisMax   = 32768
+	rumbleMax = 65535
+)
 
 type Joystick struct {
 	gamepad    *sdl.Gamepad
@@ -96,6 +102,8 @@ func (j *Joystick) run(ctx context.Context) error {
 			RightGas: right,
 			LeftGas:  left,
 		}:
+			freq := ((math.Abs(right) + math.Abs(left)) / 2) * rumbleMax
+			sdl3.RumbleGamepad(reflect.ValueOf(j.gamepad).Pointer(), 0, uint16(freq), 1000)
 		case <-ctx.Done():
 			j.logger.Debug("context done")
 			return ctx.Err()

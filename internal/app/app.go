@@ -12,18 +12,19 @@ import (
 )
 
 func Run(c *Container) error {
-	// Periph initialization
-	if _, err := host.Init(); err != nil {
-		return err
-	}
-
+	sdl3.Init()
+	defer sdl3.Terminate()
 	if err := sdl3.InitGamepad(); err != nil {
 		return err
 	}
 	if err := sdl3.InitGamepadRumble(); err != nil {
 		return err
 	}
-	defer sdl3.Terminate()
+
+	// Periph initialization
+	if _, err := host.Init(); err != nil {
+		return err
+	}
 
 	logger := c.Logger().With(slog.String("where", "app"))
 
