@@ -5,19 +5,25 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"raspberry-pi-car/internal/sdl3"
 	"syscall"
 
-	"github.com/Zyko0/go-sdl3/bin/binsdl"
-	"github.com/Zyko0/go-sdl3/sdl"
+	"periph.io/x/host/v3"
 )
 
 func Run(c *Container) error {
-	defer binsdl.Load().Unload()
-	defer sdl.Quit()
-	err := sdl.Init(sdl.INIT_GAMEPAD)
-	if err != nil {
+	// Periph initialization
+	if _, err := host.Init(); err != nil {
 		return err
 	}
+
+	if err := sdl3.InitGamepad(); err != nil {
+		return err
+	}
+	if err := sdl3.InitGamepadRumble(); err != nil {
+		return err
+	}
+	defer sdl3.Terminate()
 
 	logger := c.Logger().With(slog.String("where", "app"))
 

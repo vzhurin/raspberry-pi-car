@@ -146,15 +146,10 @@ func (c *Container) Joystick0xcafed00d(device string) (joystick.Joystick, error)
 	)
 }
 
-func (c *Container) JoystickGoSDL3(device string) (joystick.Joystick, error) {
-	id, err := hardware.DeviceID(device)
-	if err != nil {
-		return nil, err
-	}
-
+func (c *Container) JoystickGoSDL3(_ string) (joystick.Joystick, error) {
 	return goSDL3.New(
 		c.Logger().With(slog.String("where", "joystick go SDL3")),
-		id,
+		0,
 		c.cfg.MoveDuration,
 	)
 }

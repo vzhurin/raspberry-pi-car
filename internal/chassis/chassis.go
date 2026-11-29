@@ -2,7 +2,7 @@ package chassis
 
 import (
 	"context"
-	"errors"
+	"fmt"
 	"math"
 	"sync"
 	"time"
@@ -184,7 +184,7 @@ func (c *Chassis) setLeftBackward() error {
 
 func validateGas(gas float64) error {
 	if gas < -1 || gas > 1 {
-		return errors.New("invalid gas")
+		return fmt.Errorf("invalid gas %f", gas)
 	}
 
 	return nil

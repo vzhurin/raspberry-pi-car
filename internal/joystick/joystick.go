@@ -3,6 +3,7 @@ package joystick
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 var ErrDriver = errors.New("joystick driver error")
@@ -11,6 +12,7 @@ type Joystick interface {
 	Run(context.Context)
 	Shutdown()
 	Bus() <-chan State
+	Rumble(lowFreq, highFreq uint16, duration time.Duration) error
 	ErrNotify() <-chan error
 }
 

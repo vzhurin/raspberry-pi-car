@@ -3,7 +3,6 @@ package goSDL3
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"raspberry-pi-car/internal/joystick"
 	"sync"
@@ -12,7 +11,7 @@ import (
 	"github.com/Zyko0/go-sdl3/sdl"
 )
 
-const axisMax = 32767
+const axisMax = 32768
 
 type Joystick struct {
 	gamepad    *sdl.Gamepad
@@ -26,23 +25,21 @@ type Joystick struct {
 
 func New(
 	logger *slog.Logger,
-	gamepadID int,
+	_ int,
 	pollPeriod time.Duration,
 ) (*Joystick, error) {
-	if gamepadID < 0 {
-		return nil, errors.New("invalid gamepad ID")
-	}
+	sdl.PumpEvents()
 
 	gamepadsIDs, err := sdl.GetGamepads()
 	if err != nil {
 		return nil, err
 	}
 
-	if len(gamepadsIDs) <= gamepadID {
-		return nil, fmt.Errorf("gamepad %d not found", gamepadID)
+	if len(gamepadsIDs) == 0 {
+		return nil, errors.New("no gamepads found")
 	}
 
-	gamepad, err := gamepadsIDs[gamepadID].OpenGamepad()
+	gamepad, err := gamepadsIDs[0].OpenGamepad()
 	if err != nil {
 		return nil, errors.Join(joystick.ErrDriver, err)
 	}
@@ -75,6 +72,11 @@ func (j *Joystick) Bus() <-chan joystick.State {
 	return j.bus
 }
 
+func (j *Joystick) Rumble(_, _ uint16, _ time.Duration) error {
+	j.logger.Info("rumbling not implemented")
+	return nil
+}
+
 func (j *Joystick) ErrNotify() <-chan error {
 	return j.errNotify
 }
@@ -84,9 +86,7 @@ func (j *Joystick) run(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		sdl.UpdateGamepads()
-
-		fmt.Println(j.gamepad.Axis(sdl.GAMEPAD_AXIS_RIGHTY))
+		sdl.PumpEvents()
 
 		right := float64(j.gamepad.Axis(sdl.GAMEPAD_AXIS_RIGHTY)) / axisMax
 		left := float64(j.gamepad.Axis(sdl.GAMEPAD_AXIS_LEFTY)) / axisMax

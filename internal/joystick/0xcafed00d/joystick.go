@@ -69,6 +69,11 @@ func (j *Joystick) Bus() <-chan joystick.State {
 	return j.bus
 }
 
+func (j *Joystick) Rumble(_, _ uint16, _ time.Duration) error {
+	j.logger.Info("rumbling not implemented")
+	return nil
+}
+
 func (j *Joystick) ErrNotify() <-chan error {
 	return j.errNotify
 }
