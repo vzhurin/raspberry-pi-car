@@ -19,6 +19,8 @@ type Config struct {
 	MoveDuration time.Duration `mapstructure:"move_duration"`
 
 	Joystick string `mapstructure:"joystick"`
+
+	ParkingSensorPollingPeriod time.Duration `mapstructure:"parking_sensor_polling_period"`
 }
 
 func Init() (*Config, error) {

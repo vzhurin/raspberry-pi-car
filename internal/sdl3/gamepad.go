@@ -13,7 +13,7 @@ func InitGamepad() error {
 	return nil
 }
 
-var RumbleGamepad func(gamepad uintptr, lowFreq, highFreq uint16, duration uint32) uint8
+var RumbleGamepad func(gamepad uintptr, lowFreq, highFreq uint16, durationMs uint32) uint8
 
 func InitGamepadRumble() error {
 	lib, err := purego.Dlopen("libSDL3.so.0", purego.RTLD_NOW|purego.RTLD_GLOBAL)

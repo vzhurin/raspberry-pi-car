@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"math"
 	"raspberry-pi-car/internal/joystick"
 	"raspberry-pi-car/internal/sdl3"
 	"reflect"
@@ -14,10 +13,7 @@ import (
 	"github.com/Zyko0/go-sdl3/sdl"
 )
 
-const (
-	axisMax   = 32768
-	rumbleMax = 65535
-)
+const axisMax = 32768
 
 type Joystick struct {
 	gamepad    *sdl.Gamepad
@@ -78,8 +74,8 @@ func (j *Joystick) Bus() <-chan joystick.State {
 	return j.bus
 }
 
-func (j *Joystick) Rumble(_, _ uint16, _ time.Duration) error {
-	j.logger.Info("rumbling not implemented")
+func (j *Joystick) Rumble(_ context.Context, lowFreq, highFreq uint16, duration time.Duration) error {
+	sdl3.RumbleGamepad(reflect.ValueOf(j.gamepad).Pointer(), lowFreq, highFreq, uint32(duration/1000))
 	return nil
 }
 
@@ -102,8 +98,6 @@ func (j *Joystick) run(ctx context.Context) error {
 			RightGas: right,
 			LeftGas:  left,
 		}:
-			freq := ((math.Abs(right) + math.Abs(left)) / 2) * rumbleMax
-			sdl3.RumbleGamepad(reflect.ValueOf(j.gamepad).Pointer(), 0, uint16(freq), 1000)
 		case <-ctx.Done():
 			j.logger.Debug("context done")
 			return ctx.Err()

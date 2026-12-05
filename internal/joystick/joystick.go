@@ -12,7 +12,7 @@ type Joystick interface {
 	Run(context.Context)
 	Shutdown()
 	Bus() <-chan State
-	Rumble(lowFreq, highFreq uint16, duration time.Duration) error
+	Rumble(ctx context.Context, lowFreq, highFreq uint16, duration time.Duration) error
 	ErrNotify() <-chan error
 }
 

@@ -38,6 +38,7 @@ func Run(c *Container) error {
 	c.Watcher().Watch(ctx)
 	c.JoystickDispatcher().Dispatch(ctx)
 	c.JoystickListener().Run(ctx)
+	c.ParkingSensor().Run(ctx)
 
 	select {
 	case <-quit:
@@ -48,6 +49,8 @@ func Run(c *Container) error {
 		logger.Error("dispatcher error", slog.Any("error", err))
 	case err := <-c.JoystickListener().ErrNotify():
 		logger.Error("listener error", slog.Any("error", err))
+	case err := <-c.ParkingSensor().ErrNotify():
+		logger.Error("parking sensor error", slog.Any("error", err))
 	}
 
 	logger.Info("shutting down")
@@ -55,6 +58,7 @@ func Run(c *Container) error {
 	c.Watcher().Shutdown()
 	c.JoystickDispatcher().Shutdown()
 	c.JoystickListener().Shutdown()
+	c.ParkingSensor().Shutdown()
 
 	return nil
 }

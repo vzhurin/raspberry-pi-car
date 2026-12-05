@@ -1,6 +1,8 @@
 package app
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"raspberry-pi-car/config"
@@ -9,14 +11,26 @@ import (
 	"raspberry-pi-car/internal/joystick"
 	"raspberry-pi-car/internal/joystick/0xcafed00d"
 	goSDL3 "raspberry-pi-car/internal/joystick/go-sdl3"
+	"raspberry-pi-car/internal/parkingsensor"
 	"raspberry-pi-car/internal/pin"
 	"raspberry-pi-car/internal/pwm"
+	"slices"
 
 	"periph.io/x/conn/v3/gpio/gpioreg"
+	"periph.io/x/conn/v3/i2c"
+	"periph.io/x/conn/v3/i2c/i2creg"
+)
+
+const (
+	parkingSensorAddr = 0x57
 )
 
 type Container struct {
-	cfg *config.Config
+	cfg           *config.Config
+	shutdownHooks []func() error
+
+	i2cBus              i2c.BusCloser
+	parkingSensorI2CDev *i2c.Dev
 
 	pwmControllerRight *pwm.PWM
 	pwmControllerLeft  *pwm.PWM
@@ -28,11 +42,57 @@ type Container struct {
 	joystickDispatcher *joystick.Dispatcher
 	joystickListener   *joystick.Listener
 
+	parkingSensor         *parkingsensor.Sensor
+	parkingSensorListener *parkingsensor.Listener
+
 	logger *slog.Logger
 }
 
 func NewContainer(cfg *config.Config) *Container {
 	return &Container{cfg: cfg}
+}
+
+func (c *Container) AddShutdownHook(f func() error) {
+	c.shutdownHooks = append(c.shutdownHooks, f)
+}
+
+func (c *Container) Shutdown() error {
+	errs := make([]error, 0, len(c.shutdownHooks))
+	for _, h := range slices.Backward(c.shutdownHooks) {
+		err := h()
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
+
+	return nil
+}
+
+func (c *Container) I2CBus() i2c.BusCloser {
+	if c.i2cBus == nil {
+		bus, err := i2creg.Open("")
+		if err != nil {
+			panic(fmt.Errorf("open i2c bus: %w", err))
+		}
+		c.i2cBus = bus
+		c.AddShutdownHook(func() error {
+			return c.i2cBus.Close()
+		})
+	}
+
+	return c.i2cBus
+}
+
+func (c *Container) ParkingSensorI2CDev() *i2c.Dev {
+	if c.parkingSensorI2CDev == nil {
+		c.parkingSensorI2CDev = &i2c.Dev{Addr: parkingSensorAddr, Bus: c.I2CBus()}
+	}
+
+	return c.parkingSensorI2CDev
 }
 
 func (c *Container) PWMControllerRight() *pwm.PWM {
@@ -152,6 +212,24 @@ func (c *Container) JoystickGoSDL3(_ string) (joystick.Joystick, error) {
 		0,
 		c.cfg.MoveDuration,
 	)
+}
+
+func (c *Container) ParkingSensor() *parkingsensor.Sensor {
+	if c.parkingSensor == nil {
+		c.parkingSensor = parkingsensor.NewSensor(
+			c.ParkingSensorI2CDev(),
+			c.Logger().With(slog.String("where", "parking sensor")),
+			c.cfg.ParkingSensorPollingPeriod,
+		)
+	}
+
+	return c.parkingSensor
+}
+
+func (c *Container) ParkingSensorListener() *parkingsensor.Listener {
+	if c.parkingSensorListener == nil {
+		c.parkingSensorListener = parkingsensor.NewListener()
+	}
 }
 
 func (c *Container) Logger() *slog.Logger {
