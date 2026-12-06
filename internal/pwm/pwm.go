@@ -12,10 +12,11 @@ type pin interface {
 }
 
 type PWM struct {
-	pin    pin
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	wg     sync.WaitGroup
+	pin     pin
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	wg      sync.WaitGroup
+	stopErr error
 }
 
 func New(pin pin) *PWM {
@@ -47,28 +48,31 @@ func (p *PWM) Start(ctx context.Context, dutyCycle float64, freqHz float64) (<-c
 
 	errChan := make(chan error, 1)
 
+	p.stopErr = nil
+
 	p.wg.Add(1)
 	go p.work(ctx, period, highDuration, errChan)
 
 	return errChan, nil
 }
 
-func (p *PWM) Stop() {
+func (p *PWM) Stop() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if p.cancel == nil {
-		return
+		return nil
 	}
 
 	p.cancel()
 	p.wg.Wait()
 	p.cancel = nil
+	return p.stopErr
 }
 
 func (p *PWM) work(ctx context.Context, period, highDuration time.Duration, errChan chan<- error) {
 	defer func() {
-		_ = p.pin.Out(false)
+		p.stopErr = p.pin.Out(false)
 		p.wg.Done()
 	}()
 
@@ -76,33 +80,38 @@ func (p *PWM) work(ctx context.Context, period, highDuration time.Duration, errC
 	defer ticker.Stop()
 
 	for {
-		select {
-		case <-ticker.C:
-			if highDuration > 0 {
-				if err := p.pin.Out(true); err != nil {
-					errChan <- err
-					return
-				}
-			}
-			if highDuration < period {
-				timer := time.NewTimer(highDuration)
-
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					return
-				case <-timer.C:
-				}
-
-				if err := p.pin.Out(false); err != nil {
-					errChan <- err
-					return
-				}
-			}
-		case <-ctx.Done():
+		if ctx.Err() != nil {
 			return
 		}
+
+		if err := p.pin.Out(highDuration > 0); err != nil {
+			errChan <- err
+			return
+		}
+
+		if highDuration > 0 && highDuration < period {
+			timer := time.NewTimer(highDuration)
+
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+
+			if err := p.pin.Out(false); err != nil {
+				errChan <- err
+				return
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 	}
+
 }
 
 func validateDutyCycle(dutyCycle float64) error {

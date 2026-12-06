@@ -172,8 +172,8 @@ func (c *Container) Watcher() *hardware.Watcher {
 func (c *Container) JoystickDispatcher() *joystick.Dispatcher {
 	if c.joystickDispatcher == nil {
 		c.joystickDispatcher = joystick.NewDispatcher(
-			c.Logger().With(slog.String("where", "dispatcher")),
 			c.JoystickGoSDL3,
+			c.Logger().With(slog.String("where", "dispatcher")),
 			c.Watcher().Bus(),
 		)
 	}
@@ -206,10 +206,10 @@ func (c *Container) Joystick0xcafed00d(device string) (joystick.Joystick, error)
 	)
 }
 
-func (c *Container) JoystickGoSDL3(_ string) (joystick.Joystick, error) {
+func (c *Container) JoystickGoSDL3(device string) (joystick.Joystick, error) {
 	return goSDL3.New(
 		c.Logger().With(slog.String("where", "joystick go SDL3")),
-		0,
+		device,
 		c.cfg.MoveDuration,
 	)
 }
@@ -228,8 +228,21 @@ func (c *Container) ParkingSensor() *parkingsensor.Sensor {
 
 func (c *Container) ParkingSensorListener() *parkingsensor.Listener {
 	if c.parkingSensorListener == nil {
-		c.parkingSensorListener = parkingsensor.NewListener()
+		c.parkingSensorListener = parkingsensor.NewListener(
+			c.JoystickDispatcher(),
+			c.Logger().With(
+				slog.String("where", "parking sensor listener"),
+			),
+			c.ParkingSensor().DistanceBus(),
+			parkingsensor.RumbleConfig{
+				WarningDistanceMM: c.cfg.WarningDistanceMM,
+				FullDistanceMM:    c.cfg.FullDistanceMM,
+				Duration:          c.cfg.WarningDuration,
+			},
+		)
 	}
+
+	return c.parkingSensorListener
 }
 
 func (c *Container) Logger() *slog.Logger {

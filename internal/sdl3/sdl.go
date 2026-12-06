@@ -5,11 +5,19 @@ import (
 	"github.com/Zyko0/go-sdl3/sdl"
 )
 
+var unloadSDL func()
+
 func Init() {
-	_ = binsdl.Load()
+	library := binsdl.Load()
+	unloadSDL = library.Unload
 }
 
 func Terminate() {
-	binsdl.Load().Unload()
+	if unloadSDL == nil {
+		return
+	}
+
 	sdl.Quit()
+	unloadSDL()
+	unloadSDL = nil
 }

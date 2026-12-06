@@ -3,10 +3,9 @@ package goSDL3
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"raspberry-pi-car/internal/joystick"
-	"raspberry-pi-car/internal/sdl3"
-	"reflect"
 	"sync"
 	"time"
 
@@ -21,29 +20,18 @@ type Joystick struct {
 	bus        chan joystick.State
 	pollPeriod time.Duration
 	wg         sync.WaitGroup
-	done       chan struct{}
+	cancel     context.CancelFunc
 	errNotify  chan error
 }
 
 func New(
 	logger *slog.Logger,
-	_ int,
+	device string,
 	pollPeriod time.Duration,
 ) (*Joystick, error) {
-	sdl.PumpEvents()
-
-	gamepadsIDs, err := sdl.GetGamepads()
+	gamepad, err := openGamepad(logger, device)
 	if err != nil {
 		return nil, err
-	}
-
-	if len(gamepadsIDs) == 0 {
-		return nil, errors.New("no gamepads found")
-	}
-
-	gamepad, err := gamepadsIDs[0].OpenGamepad()
-	if err != nil {
-		return nil, errors.Join(joystick.ErrDriver, err)
 	}
 
 	return &Joystick{
@@ -51,23 +39,37 @@ func New(
 		gamepad:    gamepad,
 		pollPeriod: pollPeriod,
 		bus:        make(chan joystick.State),
-		done:       make(chan struct{}),
 		errNotify:  make(chan error, 1),
 	}, nil
 }
 
 func (j *Joystick) Run(ctx context.Context) {
+	runCtx, runCancel := context.WithCancel(ctx)
+	j.cancel = runCancel
+
 	j.wg.Go(func() {
 		defer close(j.errNotify)
-		j.errNotify <- j.run(ctx)
+		j.errNotify <- j.run(runCtx)
 	})
 }
 
-func (j *Joystick) Shutdown() {
+func (j *Joystick) Shutdown() error {
 	j.logger.Info("shutting down")
-	close(j.done)
-	j.gamepad.Close()
+	if j.cancel != nil {
+		j.cancel()
+	}
 	j.wg.Wait()
+
+	if err := j.gamepad.Rumble(0, 0, 0); err != nil {
+		j.logger.Debug(
+			"cannot stop rumble before closing gamepad",
+			slog.Any("error", err),
+		)
+	}
+
+	j.gamepad.Close()
+
+	return nil
 }
 
 func (j *Joystick) Bus() <-chan joystick.State {
@@ -75,8 +77,7 @@ func (j *Joystick) Bus() <-chan joystick.State {
 }
 
 func (j *Joystick) Rumble(_ context.Context, lowFreq, highFreq uint16, duration time.Duration) error {
-	sdl3.RumbleGamepad(reflect.ValueOf(j.gamepad).Pointer(), lowFreq, highFreq, uint32(duration/1000))
-	return nil
+	return j.gamepad.Rumble(lowFreq, highFreq, uint32(duration.Milliseconds()))
 }
 
 func (j *Joystick) ErrNotify() <-chan error {
@@ -88,23 +89,68 @@ func (j *Joystick) run(ctx context.Context) error {
 	defer ticker.Stop()
 
 	for {
-		sdl.PumpEvents()
-
-		right := float64(j.gamepad.Axis(sdl.GAMEPAD_AXIS_RIGHTY)) / axisMax
-		left := float64(j.gamepad.Axis(sdl.GAMEPAD_AXIS_LEFTY)) / axisMax
-
 		select {
-		case j.bus <- joystick.State{
-			RightGas: right,
-			LeftGas:  left,
-		}:
 		case <-ctx.Done():
-			j.logger.Debug("context done")
 			return ctx.Err()
-		case <-j.done:
-			j.logger.Debug("done channel closed")
-			return nil
 		case <-ticker.C:
 		}
+
+		sdl.UpdateJoysticks()
+
+		if !j.gamepad.Connected() {
+			return fmt.Errorf(
+				"%w: joystick disconnected",
+				joystick.ErrDriver,
+			)
+		}
+
+		state := joystick.State{
+			RightGas: float64(
+				j.gamepad.Axis(sdl.GAMEPAD_AXIS_RIGHTY),
+			) / axisMax,
+			LeftGas: float64(
+				j.gamepad.Axis(sdl.GAMEPAD_AXIS_LEFTY),
+			) / axisMax,
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case j.bus <- state:
+		}
 	}
+}
+
+func openGamepad(logger *slog.Logger, device string) (*sdl.Gamepad, error) {
+	sdl.UpdateJoysticks()
+
+	ids, err := sdl.GetGamepads()
+	if err != nil {
+		return nil, errors.Join(joystick.ErrDriver, err)
+	}
+
+	logger.Debug("target gamepad path", slog.Any("path", device))
+	logger.Debug("gamepads found", slog.Any("ids", ids))
+
+	for _, id := range ids {
+		path, err := id.GamepadPath()
+		logger.Debug("gamepad path", slog.String("path", path))
+		if err != nil || path != device {
+			continue
+		}
+
+		logger.Debug("gamepad match", slog.String("path", path))
+		gamepad, err := id.OpenGamepad()
+		if err != nil {
+			return nil, errors.Join(joystick.ErrDriver, err)
+		}
+
+		return gamepad, nil
+	}
+
+	return nil, fmt.Errorf(
+		"%w: %q",
+		joystick.ErrJoystickUnavailable,
+		device,
+	)
 }

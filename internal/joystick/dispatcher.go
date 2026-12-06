@@ -6,27 +6,43 @@ import (
 	"log/slog"
 	"raspberry-pi-car/internal/hardware"
 	"sync"
+	"time"
 )
+
+var (
+	ErrJoystickUnavailable = errors.New("joystick is not connected")
+	ErrDispatcherStopped   = errors.New("dispatcher is stopped")
+)
+
+type rumbleRequest struct {
+	ctx      context.Context
+	lowFreq  uint16
+	highFreq uint16
+	duration time.Duration
+	reply    chan error
+}
 
 type joystickFactory func(device string) (Joystick, error)
 
 type Dispatcher struct {
-	logger    *slog.Logger
 	factory   joystickFactory
+	logger    *slog.Logger
 	eventBus  <-chan hardware.Event
 	stateBus  chan State
+	rumbleBus chan rumbleRequest
 	wg        sync.WaitGroup
-	done      chan struct{}
+	cancel    context.CancelFunc
+	stopped   chan struct{}
 	errNotify chan error
 
 	current         Joystick
 	currentStateBus <-chan State
-	errors          <-chan error
+	currentErrors   <-chan error
 }
 
 func NewDispatcher(
-	logger *slog.Logger,
 	factory joystickFactory,
+	logger *slog.Logger,
 	eventBus <-chan hardware.Event,
 ) *Dispatcher {
 	return &Dispatcher{
@@ -34,16 +50,52 @@ func NewDispatcher(
 		factory:   factory,
 		eventBus:  eventBus,
 		stateBus:  make(chan State),
-		done:      make(chan struct{}),
+		rumbleBus: make(chan rumbleRequest),
+		stopped:   make(chan struct{}),
 		errNotify: make(chan error, 1),
 	}
 }
 
 func (d *Dispatcher) Dispatch(ctx context.Context) {
+	dispatchCtx, dispatchCancel := context.WithCancel(ctx)
+	d.cancel = dispatchCancel
+
 	d.wg.Go(func() {
 		defer close(d.errNotify)
-		d.errNotify <- d.dispatch(ctx)
+		defer close(d.stopped)
+		d.errNotify <- d.dispatch(dispatchCtx)
 	})
+}
+
+func (d *Dispatcher) Rumble(
+	ctx context.Context,
+	lowFreq, highFreq uint16,
+	duration time.Duration,
+) error {
+	request := rumbleRequest{
+		ctx:      ctx,
+		lowFreq:  lowFreq,
+		highFreq: highFreq,
+		duration: duration,
+		reply:    make(chan error, 1),
+	}
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-d.stopped:
+		return ErrDispatcherStopped
+	case d.rumbleBus <- request:
+	}
+
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-d.stopped:
+		return ErrDispatcherStopped
+	case err := <-request.reply:
+		return err
+	}
 }
 
 func (d *Dispatcher) ErrNotify() <-chan error {
@@ -52,7 +104,9 @@ func (d *Dispatcher) ErrNotify() <-chan error {
 
 func (d *Dispatcher) Shutdown() {
 	d.logger.Info("shutting down")
-	close(d.done)
+	if d.cancel != nil {
+		d.cancel()
+	}
 	d.wg.Wait()
 }
 
@@ -61,25 +115,34 @@ func (d *Dispatcher) StateBus() <-chan State {
 }
 
 func (d *Dispatcher) dispatch(ctx context.Context) error {
-	stopJoystick := func() {
-		if d.current != nil {
+	var (
+		pending State
+		output  chan State
+	)
+
+	stopJoystick := func() error {
+		pending = State{}
+		output = nil
+
+		current := d.current
+		d.current = nil
+		d.currentStateBus = nil
+		d.currentErrors = nil
+
+		if current != nil {
 			d.logger.Debug("shutting down joystick")
-			d.current.Shutdown()
-			d.current = nil
+			return current.Shutdown()
 		}
 
-		d.errors = nil
+		return nil
 	}
-	defer stopJoystick()
+	defer func() { _ = stopJoystick() }()
 
 	for {
 		select {
 		case <-ctx.Done():
 			d.logger.Debug("context done")
 			return ctx.Err()
-		case <-d.done:
-			d.logger.Debug("done channel closed")
-			return nil
 		case event, ok := <-d.eventBus:
 			if !ok {
 				d.logger.Debug("bus channel closed")
@@ -89,35 +152,73 @@ func (d *Dispatcher) dispatch(ctx context.Context) error {
 			switch e := event.(type) {
 			case *hardware.Plugged:
 				d.logger.Debug("dispatching plugged event")
+				if err := stopJoystick(); err != nil {
+					return err
+				}
 				if err := d.onPlugged(ctx, e); err != nil {
+					if errors.Is(err, ErrDriver) || errors.Is(err, ErrJoystickUnavailable) {
+						d.logger.Error("failed to dispatch plugged event", slog.Any("error", err))
+						continue
+					}
+
 					return err
 				}
 			case *hardware.Unplugged:
 				d.logger.Warn("dispatching unplugged event")
 				if err := d.onUnplugged(ctx, e); err != nil {
+					if errors.Is(err, ErrDriver) || errors.Is(err, ErrJoystickUnavailable) {
+						d.logger.Error("failed to dispatch unplugged event", slog.Any("error", err))
+						continue
+					}
+
 					return err
 				}
 			default:
 				d.logger.Warn("unknown event")
 			}
-		case state := <-d.currentStateBus:
-			select {
-			case <-ctx.Done():
-				d.logger.Debug("context done")
-				return ctx.Err()
-			case <-d.done:
-				d.logger.Debug("done channel closed")
-				return nil
-			case d.stateBus <- state:
-			}
-		case err := <-d.errors:
-			if errors.Is(err, ErrDriver) {
-				d.logger.Warn("joystick driver error", slog.Any("error", err))
-				stopJoystick()
+		case state, ok := <-d.currentStateBus:
+			if !ok {
+				if err := stopJoystick(); err != nil {
+					return err
+				}
+				output = nil
 				continue
 			}
 
+			pending = state
+			output = d.stateBus
+		case output <- pending:
+			output = nil
+		case err, ok := <-d.currentErrors:
+			if !ok {
+				if err := stopJoystick(); err != nil {
+					return err
+				}
+				continue
+			}
+			if errors.Is(err, ErrDriver) {
+				d.logger.Warn("joystick driver error", slog.Any("error", err))
+				if err := stopJoystick(); err != nil {
+					return err
+				}
+				continue
+			}
 			return err
+		case request := <-d.rumbleBus:
+			err := request.ctx.Err()
+			if err == nil {
+				if d.current == nil {
+					err = ErrJoystickUnavailable
+				} else {
+					err = d.current.Rumble(
+						request.ctx,
+						request.lowFreq,
+						request.highFreq,
+						request.duration,
+					)
+				}
+			}
+			request.reply <- err
 		}
 	}
 }
@@ -130,19 +231,21 @@ func (d *Dispatcher) onPlugged(ctx context.Context, event *hardware.Plugged) err
 	j.Run(ctx)
 	d.current = j
 	d.currentStateBus = j.Bus()
-	d.errors = j.ErrNotify()
+	d.currentErrors = j.ErrNotify()
 
 	return nil
 }
 
 func (d *Dispatcher) onUnplugged(_ context.Context, _ *hardware.Unplugged) error {
 	if d.current != nil {
-		d.current.Shutdown()
+		if err := d.current.Shutdown(); err != nil {
+			return err
+		}
 	}
 
 	d.current = nil
 	d.currentStateBus = nil
-	d.errors = nil
+	d.currentErrors = nil
 
 	return nil
 }

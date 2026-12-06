@@ -2,6 +2,7 @@ package chassis
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -14,7 +15,7 @@ type pin interface {
 
 type pwm interface {
 	Start(ctx context.Context, dutyCycle float64, freqHz float64) (<-chan error, error)
-	Stop()
+	Stop() error
 }
 
 type Chassis struct {
@@ -54,7 +55,7 @@ func New(
 	}
 }
 
-func (c *Chassis) Move(ctx context.Context, rightGas, leftGas float64) error {
+func (c *Chassis) Move(ctx context.Context, rightGas, leftGas float64) (retErr error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
@@ -89,8 +90,10 @@ func (c *Chassis) Move(ctx context.Context, rightGas, leftGas float64) error {
 	moveCtx, cancel := context.WithCancel(ctx)
 	defer func() {
 		cancel()
-		c.pwmControllerRight.Stop()
-		c.pwmControllerLeft.Stop()
+		rightErr := c.pwmControllerRight.Stop()
+		leftErr := c.pwmControllerLeft.Stop()
+
+		retErr = errors.Join(retErr, rightErr, leftErr)
 	}()
 
 	rightErrChan, err := c.pwmControllerRight.Start(

@@ -13,39 +13,52 @@ type rumbler interface {
 	Rumble(ctx context.Context, lowFreq, highFreq uint16, duration time.Duration) error
 }
 
+type RumbleConfig struct {
+	WarningDistanceMM uint
+	FullDistanceMM    uint
+	Duration          time.Duration
+}
+
 type Listener struct {
-	rumbler   rumbler
-	logger    *slog.Logger
-	bus       <-chan *Measure
-	wg        sync.WaitGroup
-	done      chan struct{}
-	errNotify chan error
+	rumbler    rumbler
+	logger     *slog.Logger
+	measureBus <-chan *Measure
+	cfg        RumbleConfig
+	wg         sync.WaitGroup
+	cancel     context.CancelFunc
+	errNotify  chan error
 }
 
 func NewListener(
 	rumbler rumbler,
 	logger *slog.Logger,
-	bus <-chan *Measure,
+	measureBus <-chan *Measure,
+	cfg RumbleConfig,
 ) *Listener {
 	return &Listener{
-		rumbler:   rumbler,
-		logger:    logger,
-		bus:       bus,
-		done:      make(chan struct{}),
-		errNotify: make(chan error, 1),
+		rumbler:    rumbler,
+		logger:     logger,
+		measureBus: measureBus,
+		cfg:        cfg,
+		errNotify:  make(chan error, 1),
 	}
 }
 
 func (l *Listener) Run(ctx context.Context) {
+	runCtx, runCancel := context.WithCancel(ctx)
+	l.cancel = runCancel
+
 	l.wg.Go(func() {
 		defer close(l.errNotify)
-		l.errNotify <- l.run(ctx)
+		l.errNotify <- l.run(runCtx)
 	})
 }
 
 func (l *Listener) Shutdown() {
 	l.logger.Info("shutting down")
-	close(l.done)
+	if l.cancel != nil {
+		l.cancel()
+	}
 	l.wg.Wait()
 }
 
@@ -59,17 +72,36 @@ func (l *Listener) run(ctx context.Context) error {
 		case <-ctx.Done():
 			l.logger.Debug("context done")
 			return ctx.Err()
-		case <-l.done:
-			l.logger.Debug("done channel closed")
-			return nil
-		case m := <-l.bus:
-			if m.Distance > 200 {
-				continue
+		case m, ok := <-l.measureBus:
+			if !ok {
+				l.logger.Debug("bus channel closed")
+				return nil
 			}
 
-			freq := uint16((1 - m.Distance/200) * rumbleMax)
+			intensity := l.intensity(m.Distance)
+			duration := l.cfg.Duration
+			if intensity == 0 {
+				duration = 0
+			}
 
-			_ = l.rumbler.Rumble(ctx, freq, 0, 500*time.Millisecond)
+			if err := l.rumbler.Rumble(ctx, intensity, 0, duration); err != nil {
+				l.logger.Warn("rumbling", slog.Any("error", err))
+				continue
+			}
 		}
 	}
+}
+
+func (l *Listener) intensity(distance uint) uint16 {
+	if distance >= l.cfg.WarningDistanceMM {
+		return 0
+	}
+	if distance <= l.cfg.FullDistanceMM {
+		return rumbleMax
+	}
+
+	level := float64(l.cfg.WarningDistanceMM-distance) /
+		float64(l.cfg.WarningDistanceMM-l.cfg.FullDistanceMM)
+
+	return uint16(level * rumbleMax)
 }

@@ -23,7 +23,7 @@ type Joystick struct {
 	bus        chan joystick.State
 	pollPeriod time.Duration
 	wg         sync.WaitGroup
-	done       chan struct{}
+	cancel     context.CancelFunc
 	errNotify  chan error
 }
 
@@ -46,23 +46,29 @@ func New(
 		logger:     logger,
 		pollPeriod: pollPeriod,
 		bus:        make(chan joystick.State),
-		done:       make(chan struct{}),
 		errNotify:  make(chan error, 1),
 	}, nil
 }
 
 func (j *Joystick) Run(ctx context.Context) {
+	runCtx, runCancel := context.WithCancel(ctx)
+	j.cancel = runCancel
+
 	j.wg.Go(func() {
 		defer close(j.errNotify)
-		j.errNotify <- j.run(ctx)
+		j.errNotify <- j.run(runCtx)
 	})
 }
 
-func (j *Joystick) Shutdown() {
+func (j *Joystick) Shutdown() error {
 	j.logger.Info("shutting down")
-	close(j.done)
+	if j.cancel != nil {
+		j.cancel()
+	}
 	j.driver.Close()
 	j.wg.Wait()
+
+	return nil
 }
 
 func (j *Joystick) Bus() <-chan joystick.State {
@@ -99,9 +105,6 @@ func (j *Joystick) run(ctx context.Context) error {
 		case <-ctx.Done():
 			j.logger.Debug("context done")
 			return ctx.Err()
-		case <-j.done:
-			j.logger.Debug("done channel closed")
-			return nil
 		case <-ticker.C:
 		}
 	}

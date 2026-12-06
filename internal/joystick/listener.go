@@ -15,7 +15,7 @@ type Listener struct {
 	logger    *slog.Logger
 	bus       <-chan State
 	wg        sync.WaitGroup
-	done      chan struct{}
+	cancel    context.CancelFunc
 	errNotify chan error
 }
 
@@ -28,21 +28,25 @@ func NewListener(
 		mover:     mover,
 		logger:    logger,
 		bus:       bus,
-		done:      make(chan struct{}),
 		errNotify: make(chan error, 1),
 	}
 }
 
 func (l *Listener) Run(ctx context.Context) {
+	runCtx, runCancel := context.WithCancel(ctx)
+	l.cancel = runCancel
+
 	l.wg.Go(func() {
 		defer close(l.errNotify)
-		l.errNotify <- l.run(ctx)
+		l.errNotify <- l.run(runCtx)
 	})
 }
 
 func (l *Listener) Shutdown() {
 	l.logger.Info("shutting down")
-	close(l.done)
+	if l.cancel != nil {
+		l.cancel()
+	}
 	l.wg.Wait()
 }
 
@@ -56,10 +60,12 @@ func (l *Listener) run(ctx context.Context) error {
 		case <-ctx.Done():
 			l.logger.Debug("context done")
 			return ctx.Err()
-		case <-l.done:
-			l.logger.Debug("done channel closed")
-			return nil
-		case s := <-l.bus:
+		case s, ok := <-l.bus:
+			if !ok {
+				l.logger.Debug("bus channel closed")
+				return nil
+			}
+
 			err := l.mover.Move(ctx, -s.LeftGas, -s.RightGas)
 			if err != nil {
 				return err

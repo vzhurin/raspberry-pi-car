@@ -20,6 +20,9 @@ type Config struct {
 
 	Joystick string `mapstructure:"joystick"`
 
+	WarningDistanceMM          uint          `mapstructure:"warning_distance_mm"`
+	FullDistanceMM             uint          `mapstructure:"full_distance_mm"`
+	WarningDuration            time.Duration `mapstructure:"warning_duration"`
 	ParkingSensorPollingPeriod time.Duration `mapstructure:"parking_sensor_polling_period"`
 }
 

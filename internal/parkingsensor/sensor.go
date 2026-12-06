@@ -20,7 +20,7 @@ type Sensor struct {
 	period     time.Duration
 	measureBus chan *Measure
 	wg         sync.WaitGroup
-	done       chan struct{}
+	cancel     context.CancelFunc
 	errNotify  chan error
 }
 
@@ -30,15 +30,17 @@ func NewSensor(dev *i2c.Dev, logger *slog.Logger, period time.Duration) *Sensor 
 		logger:     logger,
 		period:     period,
 		measureBus: make(chan *Measure),
-		done:       make(chan struct{}),
 		errNotify:  make(chan error, 1),
 	}
 }
 
 func (s *Sensor) Run(ctx context.Context) {
+	runCtx, runCancel := context.WithCancel(ctx)
+	s.cancel = runCancel
+
 	s.wg.Go(func() {
 		defer close(s.errNotify)
-		s.errNotify <- s.run(ctx)
+		s.errNotify <- s.run(runCtx)
 	})
 }
 
@@ -52,7 +54,9 @@ func (s *Sensor) ErrNotify() <-chan error {
 
 func (s *Sensor) Shutdown() {
 	s.logger.Info("shutting down")
-	close(s.done)
+	if s.cancel != nil {
+		s.cancel()
+	}
 	s.wg.Wait()
 }
 
@@ -64,9 +68,6 @@ func (s *Sensor) run(ctx context.Context) error {
 		case <-ctx.Done():
 			s.logger.Debug("context done")
 			return ctx.Err()
-		case <-s.done:
-			s.logger.Debug("done channel closed")
-			return nil
 		case <-ticker.C:
 			if _, err := s.dev.Write([]byte{0x01}); err != nil {
 				return fmt.Errorf("write command: %w", err)
@@ -86,9 +87,6 @@ func (s *Sensor) run(ctx context.Context) error {
 			case <-ctx.Done():
 				s.logger.Debug("context done")
 				return ctx.Err()
-			case <-s.done:
-				s.logger.Debug("done channel closed")
-				return nil
 			case s.measureBus <- &Measure{
 				Distance: millimeters,
 			}:

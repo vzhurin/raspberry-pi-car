@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -15,9 +16,6 @@ func Run(c *Container) error {
 	sdl3.Init()
 	defer sdl3.Terminate()
 	if err := sdl3.InitGamepad(); err != nil {
-		return err
-	}
-	if err := sdl3.InitGamepadRumble(); err != nil {
 		return err
 	}
 
@@ -38,27 +36,33 @@ func Run(c *Container) error {
 	c.Watcher().Watch(ctx)
 	c.JoystickDispatcher().Dispatch(ctx)
 	c.JoystickListener().Run(ctx)
+	c.ParkingSensorListener().Run(ctx)
 	c.ParkingSensor().Run(ctx)
+
+	var runErr error
 
 	select {
 	case <-quit:
 		logger.Info("shutdown signal received")
-	case err := <-c.Watcher().ErrNotify():
-		logger.Error("watcher error", slog.Any("error", err))
-	case err := <-c.JoystickDispatcher().ErrNotify():
-		logger.Error("dispatcher error", slog.Any("error", err))
-	case err := <-c.JoystickListener().ErrNotify():
-		logger.Error("listener error", slog.Any("error", err))
-	case err := <-c.ParkingSensor().ErrNotify():
-		logger.Error("parking sensor error", slog.Any("error", err))
+	case runErr = <-c.Watcher().ErrNotify():
+		logger.Error("watcher error", slog.Any("error", runErr))
+	case runErr = <-c.JoystickDispatcher().ErrNotify():
+		logger.Error("dispatcher error", slog.Any("error", runErr))
+	case runErr = <-c.JoystickListener().ErrNotify():
+		logger.Error("listener error", slog.Any("error", runErr))
+	case runErr = <-c.ParkingSensorListener().ErrNotify():
+		logger.Error("parking sensor listener error", slog.Any("error", runErr))
+	case runErr = <-c.ParkingSensor().ErrNotify():
+		logger.Error("parking sensor error", slog.Any("error", runErr))
 	}
 
 	logger.Info("shutting down")
 	cancel()
-	c.Watcher().Shutdown()
-	c.JoystickDispatcher().Shutdown()
-	c.JoystickListener().Shutdown()
+	c.ParkingSensorListener().Shutdown()
 	c.ParkingSensor().Shutdown()
+	c.Watcher().Shutdown()
+	c.JoystickListener().Shutdown()
+	c.JoystickDispatcher().Shutdown()
 
-	return nil
+	return errors.Join(runErr, c.Shutdown())
 }

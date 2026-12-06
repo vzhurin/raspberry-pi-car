@@ -11,13 +11,13 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-const watcherDelay = 500 * time.Millisecond
+const watcherDelay = 1000 * time.Millisecond
 
 type Watcher struct {
 	logger    *slog.Logger
 	device    string
 	bus       chan Event
-	done      chan struct{}
+	cancel    context.CancelFunc
 	errNotify chan error
 	wg        sync.WaitGroup
 }
@@ -30,15 +30,17 @@ func NewWatcher(
 		logger:    logger,
 		device:    device,
 		bus:       make(chan Event),
-		done:      make(chan struct{}),
 		errNotify: make(chan error, 1),
 	}
 }
 
 func (w *Watcher) Watch(ctx context.Context) {
+	watchCtx, watchCancel := context.WithCancel(ctx)
+	w.cancel = watchCancel
+
 	w.wg.Go(func() {
 		defer close(w.errNotify)
-		w.errNotify <- w.watch(ctx)
+		w.errNotify <- w.watch(watchCtx)
 	})
 }
 
@@ -72,8 +74,6 @@ func (w *Watcher) watch(ctx context.Context) error {
 
 	for {
 		select {
-		case <-w.done:
-			return nil
 		case <-ctx.Done():
 			return ctx.Err()
 		case event, ok := <-watcher.Events:
@@ -94,7 +94,7 @@ func (w *Watcher) watch(ctx context.Context) error {
 			}
 
 			if event.Has(fsnotify.Remove) {
-				if !w.publish(ctx, NewUnplugged(w.device), watcherDelay) {
+				if !w.publish(ctx, NewUnplugged(w.device), 0) {
 					return ctx.Err()
 				}
 				w.logger.Debug("device has been unplugged", slog.String("device", w.device))
@@ -117,8 +117,6 @@ func (w *Watcher) publish(ctx context.Context, event Event, delay time.Duration)
 		defer timer.Stop()
 
 		select {
-		case <-w.done:
-			return false
 		case <-ctx.Done():
 			return false
 		case <-timer.C:
@@ -126,8 +124,6 @@ func (w *Watcher) publish(ctx context.Context, event Event, delay time.Duration)
 	}
 
 	select {
-	case <-w.done:
-		return false
 	case <-ctx.Done():
 		return false
 	case w.bus <- event:
@@ -137,6 +133,8 @@ func (w *Watcher) publish(ctx context.Context, event Event, delay time.Duration)
 
 func (w *Watcher) Shutdown() {
 	w.logger.Info("shutting down")
-	close(w.done)
+	if w.cancel != nil {
+		w.cancel()
+	}
 	w.wg.Wait()
 }
