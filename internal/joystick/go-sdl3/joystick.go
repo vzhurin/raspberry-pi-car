@@ -95,7 +95,7 @@ func (j *Joystick) run(ctx context.Context) error {
 		case <-ticker.C:
 		}
 
-		sdl.UpdateJoysticks()
+		sdl.UpdateGamepads()
 
 		if !j.gamepad.Connected() {
 			return fmt.Errorf(
@@ -122,7 +122,7 @@ func (j *Joystick) run(ctx context.Context) error {
 }
 
 func openGamepad(logger *slog.Logger, device string) (*sdl.Gamepad, error) {
-	sdl.UpdateJoysticks()
+	sdl.UpdateGamepads()
 
 	ids, err := sdl.GetGamepads()
 	if err != nil {
