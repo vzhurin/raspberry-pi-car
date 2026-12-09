@@ -122,7 +122,7 @@ func (j *Joystick) run(ctx context.Context) error {
 }
 
 func openGamepad(logger *slog.Logger, device string) (*sdl.Gamepad, error) {
-	sdl.UpdateGamepads()
+	sdl.PumpEvents()
 
 	ids, err := sdl.GetGamepads()
 	if err != nil {
